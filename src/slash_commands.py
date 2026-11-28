@@ -13,7 +13,7 @@ from src.ai_response_handler import AIResponseHandler
 from src.exceptions import RateLimitError
 from src.gemini_proxy import fetch_allowance
 from src.game_manager import GameManager
-from src.help_menu import TOPICS, build_help_embed, build_topic_help
+from src.help_menu import TOPICS, build_help_embed, build_privacy_embed, build_topic_help
 from src.channel_settings import get_channel_settings
 from src.conversation import Conversation
 from src.message_context import gather_context, resolve_message_link
@@ -788,6 +788,10 @@ class SlashCommandManager:
         async def help(interaction: discord.Interaction, topic: Optional[str] = None):
             embed = build_topic_help(topic) if topic in TOPICS else build_help_embed()
             await interaction.response.send_message(embed=embed)
+
+        @self.bot.tree.command(name="privacy", description="What I keep about you and how to delete it")
+        async def privacy(interaction: discord.Interaction):
+            await interaction.response.send_message(embed=build_privacy_embed())
 
     async def _register_relate_command(self):
         """Register the relate command"""

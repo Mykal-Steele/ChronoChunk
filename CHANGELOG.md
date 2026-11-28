@@ -12,6 +12,16 @@ Nothing was tagged before 2.7.0. The earlier versions were worked out afterwards
 
 The time in each heading is when that version went out, in Bangkok time. For the versions before 3.31.0 it was taken from the commit each version's tag points to, and a version tagged on an earlier commit than the one before it shows that one's time.
 
+## 3.36.0 (2026-11-28 23:30)
+
+### Added
+
+- `/privacy` says what the bot saves about you, what it saves from server channels, what it keeps only for a while, what it does not save, which outside services get your messages, and how to see or delete your data. It links to PRIVACY.md for the full version.
+
+### Changed
+
+- `/help` and its topic pages use proper capitals: each line starts with a capital, "I" is a capital, and names like AI, PDF, Discord and YouTube are spelled the usual way. `/help` lists `/privacy`.
+
 ## 3.35.1 (2026-11-27 23:53)
 
 ### Fixed
