@@ -528,6 +528,26 @@ async def test_a_spent_budget_during_lessons_leaves_them_for_the_next_night(data
     assert [x.lesson for x in LessonStore(database).for_reply("222", "1280").person] == ["dont roast Mint"]
 
 
+async def test_a_request_sent_with_slash_chat_reaches_the_lesson_step(database):
+    from src.slash_commands import _log_chat_call
+
+    def chat_call(log):
+        day = TODAY - timedelta(days=1)
+        for n in range(5):
+            log.add(_message(f"other talk {n}", SLADE, _at(day, 11, n)))
+        interaction = SimpleNamespace(
+            id=4242, created_at=_at(day, 12, 0),
+            user=SimpleNamespace(id=int(MINT.user_id), display_name="Mint", bot=False),
+            channel=SimpleNamespace(id=55, name="general", guild=SimpleNamespace(id=1280, name="cs-kmutt")))
+        _log_chat_call(interaction, "keep answers short with me from now on", None)
+        return day
+    store, client = await _night(database, _write_day("- talk"),
+                                 _pick([{"message": 1, "scope": "me", "lesson": "keep it short with Mint"}]),
+                                 day_maker=chat_call)
+    assert "[1] Mint: /chat keep answers short with me from now on" in _lesson_prompt(client)
+    assert [(x.lesson, x.source_name) for x in store.for_reply("222", "1280").person] == [("keep it short with Mint", "Mint")]
+
+
 def test_each_pick_says_whether_it_is_new_a_repeat_or_a_drop():
     from src.sleep import LESSON_DEFINITION
     item = LESSON_DEFINITION["function"]["parameters"]["properties"]["lessons"]["items"]
