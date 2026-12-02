@@ -57,13 +57,16 @@ class ChannelLog:
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         author = message.author
+        replied = getattr(getattr(message, "reference", None), "message_id", None)
         with self.db.transaction() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO channel_messages (message_id, guild_id, guild_name, channel_id, channel_name, "
-                "author_id, author_name, content, created_at, day, is_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "author_id, author_name, content, created_at, day, is_bot, reply_to) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(message.id), str(guild.id), getattr(guild, "name", "") or "", str(channel.id),
                  getattr(channel, "name", "") or "", str(author.id), getattr(author, "display_name", "") or str(author.id),
-                 content.strip(), when.astimezone(timezone.utc).isoformat(), _day_of(when).isoformat(), int(is_bot)))
+                 content.strip(), when.astimezone(timezone.utc).isoformat(), _day_of(when).isoformat(), int(is_bot),
+                 str(replied) if replied else ""))
         return True
 
     def edit(self, message_id, content: str) -> None:

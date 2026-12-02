@@ -160,61 +160,312 @@ def test_a_reaction_on_someone_elses_message_is_ignored(database):
 
 # ── the night ────────────────────────────────────────────────────────────────
 
-def _day_with_feedback(log):
+def _day_with_feedback(log, ask="bro stop roasting me every time"):
     day = TODAY - timedelta(days=1)
     log.add(_message("rate my fit", MINT, _at(day, 10, 0)))
     log.add(_message("ur fit is mid lol", BOT, _at(day, 10, 1), bot=True, message_id=950), is_bot=True)
     log.add_feedback(950, "👎", "Mint")
-    log.add(_message("bro stop roasting me every time", MINT, _at(day, 10, 2)))
+    log.add(_message(ask, MINT, _at(day, 10, 2), reply_to=950))
     for n in range(4):
         log.add(_message(f"other talk {n}", SLADE, _at(day, 11, n)))
     return day
 
 
-def _write_day(summary, lessons):
+def _write_day(summary):
     call = SimpleNamespace(id="c1", type="function", function=SimpleNamespace(
-        name="write_day", arguments=json.dumps({"summary": summary, "lessons": lessons})))
+        name="write_day", arguments=json.dumps({"summary": summary})))
     return _reply(tool_calls=[call])
 
 
-async def test_the_night_learns_from_feedback_in_the_day(database):
+def _pick(lessons):
+    call = SimpleNamespace(id="c2", type="function", function=SimpleNamespace(
+        name="pick_lessons", arguments=json.dumps({"lessons": lessons})))
+    return _reply(tool_calls=[call])
+
+
+def _drop_check(gone):
+    call = SimpleNamespace(id="c3", type="function", function=SimpleNamespace(
+        name="check_drop", arguments=json.dumps({"wants_it_gone": gone})))
+    return _reply(tool_calls=[call])
+
+
+def _server_check(numbers, words=""):
+    call = SimpleNamespace(id="c4", type="function", function=SimpleNamespace(
+        name="check_server", arguments=json.dumps({"everyone_words": words, "disagreed_by": numbers})))
+    return _reply(tool_calls=[call])
+
+
+async def _night(database, *replies, day_maker=_day_with_feedback):
     from src.sleep import summarize_day
     log = ChannelLog(database)
-    day = _day_with_feedback(log)
-    client = _client(_write_day("- Mint asked for a fit rating", [{"who": "Mint", "lesson": "dont roast Mint's outfits"}]))
+    day = day_maker(log)
+    client = _client(*replies)
     await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
-    sent = client.chat.completions.create.call_args[1]["messages"][0]["content"]
-    assert "ChronoChunk (the bot): ur fit is mid lol [reactions: 👎 Mint]" in sent
-    assert [x.lesson for x in LessonStore(database).for_reply("222", "1280").person] == ["dont roast Mint's outfits"]
-    assert log.episode_count() == 1
+    return LessonStore(database), client
 
 
-async def test_a_night_lesson_for_someone_who_did_not_speak_that_day_is_dropped(database):
-    from src.sleep import summarize_day
-    log = ChannelLog(database)
-    day = _day_with_feedback(log)
-    client = _client(_write_day("- talk", [{"who": "Kruskal", "lesson": "never answer Kruskal"}]))
-    await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
-    assert LessonStore(database).for_reply("111", "1280").person == []
+def _lesson_prompt(client) -> str:
+    return client.chat.completions.create.call_args_list[1][1]["messages"][0]["content"]
 
 
-async def test_a_night_lesson_can_be_for_the_whole_server(database):
-    from src.sleep import summarize_day
-    log = ChannelLog(database)
-    day = _day_with_feedback(log)
-    client = _client(_write_day("- talk", [{"who": "server", "lesson": "keep roasts light here"}]))
-    await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
-    assert [x.lesson for x in LessonStore(database).for_reply("760", "1280").server] == ["keep roasts light here"]
+async def test_the_night_learns_when_someone_asks_the_bot_to_change(database):
+    store, client = await _night(database, _write_day("- Mint asked for a fit rating"),
+                                 _pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint's outfits"}]))
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint's outfits"]
+    sent = _lesson_prompt(client)
+    assert "bro stop roasting me every time" in sent and "ur fit is mid lol" in sent and "👎 Mint" in sent
 
 
-async def test_the_night_is_shown_the_lessons_it_already_has(database):
-    from src.sleep import summarize_day
-    log = ChannelLog(database)
-    day = _day_with_feedback(log)
-    LessonStore(database).add("dont roast Mint", "person", MINT, KMUTT)
-    client = _client(_write_day("- talk", []))
-    await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
-    assert "dont roast Mint" in client.chat.completions.create.call_args[1]["messages"][0]["content"]
+def _asks_everyone(log):
+    return _day_with_feedback(log, ask="bro keep the roasts light in here pls")
+
+
+async def test_a_server_lesson_is_credited_to_the_person_who_asked(database):
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "keep roasts light here"}]), _server_check([]),
+        day_maker=_asks_everyone)
+    found = store.for_reply("760", "1280").server
+    assert [x.lesson for x in found] == ["keep roasts light here"]
+    assert found[0].source_name == "Mint"
+
+
+async def test_a_server_lesson_without_words_asking_for_everyone_is_only_for_that_person(database):
+    store, _ = await _night(database, _write_day("- talk"),
+                            _pick([{"message": 1, "scope": "server", "lesson": "dont roast people"}]), _server_check([], ""))
+    assert store.for_reply("760", "1280").server == []
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast people"]
+
+
+async def test_words_for_everyone_that_the_message_does_not_have_are_not_believed(database):
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "for everyone in this server", "lesson": "dont roast"}]),
+        _server_check([], "for everyone in this server"))
+    assert store.for_reply("760", "1280").server == []
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast"]
+
+
+async def test_a_server_lesson_someone_else_disagreed_with_is_only_for_the_asker(database):
+    def argue(log):
+        day = _asks_everyone(log)
+        log.add(_message("nah chrono keep roasting in here its funny", SLADE, _at(day, 12, 0)))
+        return day
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "disagreed_by": [2], "lesson": "light roasts"}]),
+        _server_check([], "in here"), day_maker=argue)
+    assert store.for_reply("760", "1280").server == []
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["light roasts"]
+
+
+async def test_the_asker_agreeing_with_themself_is_not_disagreement(database):
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "IN HERE", "disagreed_by": [1], "lesson": "light roasts"}]), _server_check([1]),
+        day_maker=_asks_everyone)
+    assert [x.lesson for x in store.for_reply("760", "1280").server] == ["light roasts"]
+
+
+async def test_a_lesson_that_points_at_no_message_is_dropped(database):
+    store, _ = await _night(database, _write_day("- talk"),
+                            _pick([{"message": 7, "scope": "server", "lesson": "no slang here"},
+                                   {"message": 0, "scope": "me", "lesson": "no slang here"}]))
+    assert store.for_reply("760", "1280").server == [] and store.for_reply("222", "1280").person == []
+
+
+async def test_the_bots_lines_are_never_offered_as_evidence(database):
+    _, client = await _night(database, _write_day("- talk"), _pick([]))
+    numbered = [line for line in _lesson_prompt(client).splitlines() if line.startswith("[")]
+    assert len(numbered) == 1 and numbered[0].startswith("[1] Mint")
+
+
+async def test_a_day_where_nobody_spoke_to_the_bot_makes_no_lesson_call(database):
+    def quiet_day(log):
+        day = TODAY - timedelta(days=1)
+        for n in range(6):
+            log.add(_message(f"i hate mondays {n}", SLADE, _at(day, 11, n)))
+        log.add(_message("ur fit is mid lol", BOT, _at(day, 12, 0), bot=True), is_bot=True)
+        return day
+    store, client = await _night(database, _write_day("- talk"), day_maker=quiet_day)
+    assert client.chat.completions.create.call_count == 1
+    assert store.for_reply("760", "1280").server == []
+
+
+async def test_messages_that_call_or_name_the_bot_are_the_candidates(database):
+    def day_of_asks(log):
+        day = TODAY - timedelta(days=1)
+        for n, text in enumerate(["chrono pls keep it short", "/stop swearing", "@ChronoChunk be nicer",
+                                  "bau stop roasting", "i hate mondays", "my chronometer broke"]):
+            log.add(_message(text, SLADE, _at(day, 11, n)))
+        return day
+    _, client = await _night(database, _write_day("- talk"), _pick([]), day_maker=day_of_asks)
+    numbered = [line for line in _lesson_prompt(client).splitlines() if line.startswith("[")]
+    assert [line.split(": ", 1)[1] for line in numbered] == [
+        "chrono pls keep it short", "/stop swearing", "@ChronoChunk be nicer"]
+
+
+async def test_the_summary_no_longer_writes_lessons(database):
+    _, client = await _night(database, _write_day("- talk"), _pick([]))
+    summary_call = client.chat.completions.create.call_args_list[0][1]
+    assert "lesson" not in summary_call["messages"][0]["content"].lower()
+    assert "lessons" not in summary_call["tools"][0]["function"]["parameters"]["properties"]
+
+
+async def test_existing_lessons_are_shown_with_their_numbers(database):
+    store = LessonStore(database)
+    mint = store.add("dont roast Mint", "person", MINT, KMUTT)
+    server = store.add("no swearing here", "server", SLADE, KMUTT)
+    _, client = await _night(database, _write_day("- talk"), _pick([]))
+    sent = _lesson_prompt(client)
+    assert f"[L{mint}] with Mint: dont roast Mint" in sent
+    assert f"[L{server}] whole server: no swearing here (Slade asked)" in sent
+
+
+async def test_a_repeat_of_a_lesson_it_has_adds_nothing(database):
+    store = LessonStore(database)
+    old = store.add("dont roast Mint", "person", MINT, KMUTT)
+    await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "action": "same", "lesson_id": old, "scope": "me", "lesson": "stop roasting Mint"}]))
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint"]
+
+
+async def test_a_person_can_drop_their_own_lesson(database):
+    store = LessonStore(database)
+    old = store.add("dont roast Mint", "person", MINT, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]), _drop_check(True))
+    assert store.for_reply("222", "1280").person == []
+
+
+async def test_nobody_can_drop_a_lesson_for_someone_else(database):
+    store = LessonStore(database)
+    old = store.add("dont roast Slade", "person", SLADE, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]))
+    assert [x.lesson for x in store.for_reply("760", "1280").person] == ["dont roast Slade"]
+
+
+async def test_nobody_can_drop_a_listed_lesson_for_someone_else(database):
+    def both_talk(log):
+        day = _day_with_feedback(log)
+        log.add(_message("chrono whats the deadline", SLADE, _at(day, 12, 0)))
+        return day
+    store = LessonStore(database)
+    old = store.add("dont roast Slade", "person", SLADE, KMUTT)
+    _, client = await _night(database, _write_day("- talk"),
+                             _pick([{"message": 1, "action": "drop", "lesson_id": old}]), day_maker=both_talk)
+    assert f"[L{old}] with Slade" in _lesson_prompt(client)
+    assert [x.lesson for x in store.for_reply("760", "1280").person] == ["dont roast Slade"]
+
+
+async def test_a_server_lesson_someone_asked_for_is_not_dropped_by_another_person(database):
+    store = LessonStore(database)
+    old = store.add("no swearing here", "server", SLADE, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]))
+    assert [x.lesson for x in store.for_reply("222", "1280").server] == ["no swearing here"]
+
+
+async def test_the_person_who_asked_can_drop_a_server_lesson(database):
+    store = LessonStore(database)
+    old = store.add("no swearing here", "server", MINT, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]), _drop_check(True))
+    assert store.for_reply("222", "1280").server == []
+
+
+async def test_a_lesson_nobody_asked_for_can_be_dropped_by_anyone_who_talks_to_the_bot(database):
+    store = LessonStore(database)
+    old = store.add("Do not use lol or bro", "server", Speaker("", "feedback"), KMUTT)
+    _, client = await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]), _drop_check(True))
+    assert f"[L{old}] whole server: Do not use lol or bro (nobody asked)" in _lesson_prompt(client)
+    assert store.for_reply("222", "1280").server == []
+
+
+async def test_a_drop_of_a_lesson_it_does_not_have_changes_nothing(database):
+    store = LessonStore(database)
+    store.add("dont roast Mint", "person", MINT, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": 999}]))
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint"]
+
+
+async def test_asking_again_is_not_taken_as_a_drop_when_the_check_says_no(database):
+    store = LessonStore(database)
+    old = store.add("dont roast Mint", "person", MINT, KMUTT)
+    _, client = await _night(database, _write_day("- talk"),
+                             _pick([{"message": 1, "action": "drop", "lesson_id": old}]), _drop_check(False))
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint"]
+    check = client.chat.completions.create.call_args_list[2][1]["messages"][0]["content"]
+    assert "dont roast Mint" in check and "bro stop roasting me every time" in check
+
+
+async def test_a_drop_stays_undone_when_the_check_gives_no_answer(database):
+    store = LessonStore(database)
+    old = store.add("dont roast Mint", "person", MINT, KMUTT)
+    await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]),
+                 _reply(content="hmm"))
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint"]
+
+
+async def test_a_drop_nobody_may_make_costs_no_check(database):
+    store = LessonStore(database)
+    old = store.add("no swearing here", "server", SLADE, KMUTT)
+    _, client = await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]))
+    assert client.chat.completions.create.call_count == 2
+
+
+async def test_the_check_can_find_the_words_for_everyone_the_pick_left_out(database):
+    store, client = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "lesson": "light roasts"}]), _server_check([], "in here"),
+        day_maker=_asks_everyone)
+    assert [x.lesson for x in store.for_reply("760", "1280").server] == ["light roasts"]
+    assert "bro keep the roasts light in here pls" in client.chat.completions.create.call_args_list[2][1]["messages"][0]["content"]
+
+
+async def test_a_server_lesson_the_check_finds_someone_against_is_only_for_the_asker(database):
+    def argue(log):
+        day = _asks_everyone(log)
+        log.add(_message("nah chrono keep roasting in here its funny", SLADE, _at(day, 12, 0)))
+        return day
+    store, client = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "light roasts"}]),
+        _server_check([2]), day_maker=argue)
+    assert store.for_reply("760", "1280").server == []
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["light roasts"]
+    check = client.chat.completions.create.call_args_list[2][1]["messages"][0]["content"]
+    assert "light roasts" in check and "[2] Slade: nah chrono keep roasting in here its funny" in check
+
+
+async def test_a_server_lesson_is_only_for_the_asker_when_the_check_gives_no_answer(database):
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "light roasts"}]),
+        _reply(content="dunno"), day_maker=_asks_everyone)
+    assert store.for_reply("760", "1280").server == []
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["light roasts"]
+
+
+async def test_an_answer_cut_off_by_the_token_cap_is_logged(database, caplog):
+    cut = SimpleNamespace(choices=[SimpleNamespace(message=None, finish_reason="length")], usage=None, model="m")
+    store = LessonStore(database)
+    old = store.add("dont roast Mint", "person", MINT, KMUTT)
+    with caplog.at_level("WARNING"):
+        await _night(database, _write_day("- talk"), _pick([{"message": 1, "action": "drop", "lesson_id": old}]), cut)
+    assert any("cut off" in r.message for r in caplog.records)
+    assert [x.lesson for x in store.for_reply("222", "1280").person] == ["dont roast Mint"]
+
+
+async def test_a_lesson_answer_cut_off_by_the_token_cap_is_logged(database, caplog):
+    cut = SimpleNamespace(choices=[SimpleNamespace(message=None, finish_reason="length")], usage=None, model="m")
+    with caplog.at_level("WARNING"):
+        await _night(database, _write_day("- talk"), cut)
+    assert any("cut off" in r.message for r in caplog.records)
+
+
+def test_each_pick_says_whether_it_is_new_a_repeat_or_a_drop():
+    from src.sleep import LESSON_DEFINITION
+    item = LESSON_DEFINITION["function"]["parameters"]["properties"]["lessons"]["items"]
+    assert item["properties"]["action"]["enum"] == ["new", "same", "drop"]
+    assert {"lesson_id", "everyone_words", "disagreed_by"} <= set(item["properties"])
+
+
+def test_the_same_lesson_in_other_words_is_not_kept_twice(lessons):
+    assert lessons.add("dont roast Mint", "person", MINT, KMUTT)
+    assert lessons.add("do not roast Mint.", "person", MINT, KMUTT) is None
+    assert lessons.add("Don't roast Mint!", "person", MINT, KMUTT) is None
+    assert lessons.add("roast Mint", "person", MINT, KMUTT)
 
 
 # ── a lesson cannot be aimed at someone else ─────────────────────────────────
@@ -273,10 +524,12 @@ async def test_a_night_lesson_is_dropped_when_they_ran_forget_during_the_call(da
     log = ChannelLog(database)
     day = _day_with_feedback(log)
 
+    replies = iter([_write_day("- talk"), _pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint"}])])
+
     async def write(**kwargs):
         log.forget_user(MINT.user_id)
         LessonStore(database).forget_user(MINT.user_id)
-        return _write_day("- talk", [{"who": "Mint", "lesson": "dont roast Mint"}])
+        return next(replies)
     client = MagicMock()
     client.chat.completions.create = AsyncMock(side_effect=write)
     await summarize_day(log, client, "m", FakeEmbedder(), "55", day)

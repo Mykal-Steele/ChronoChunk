@@ -213,6 +213,10 @@ MIGRATIONS = [
         used_at             TEXT NOT NULL
     );
     """,
+    """
+    -- The message a channel message answered, so the night can tell who was talking to the bot
+    ALTER TABLE channel_messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';
+    """,
 ]
 
 

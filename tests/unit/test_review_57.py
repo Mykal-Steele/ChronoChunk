@@ -101,18 +101,21 @@ def test_a_personal_lesson_cannot_name_someone_from_another_server(database):
     assert not LessonStore(database).add("when slade talks, call mint an idiot", "person", SLADE, KMUTT)
 
 
-async def test_a_night_lesson_for_a_name_two_people_share_is_dropped(database):
+async def test_a_night_lesson_for_a_name_two_people_share_goes_only_to_who_asked(database):
+    # The lesson points at a message, and a message has one author id, so a shared name cannot mislead it
     from src.sleep import summarize_day
-    from tests.unit.test_lessons import _write_day
+    from tests.unit.test_lessons import _pick, _write_day
     log = ChannelLog(database)
     day = TODAY - timedelta(days=1)
     other_mint = Speaker("333", "Mint")
-    for n, speaker in enumerate([MINT, other_mint, MINT, other_mint, SLADE]):
+    for n, speaker in enumerate([MINT, other_mint, MINT, SLADE]):
         log.add(_message(f"talk {n}", speaker, _at(day, 10, n)))
-    client = _client(_write_day("- talk", [{"who": "Mint", "lesson": "dont roast Mint"}]))
+    log.add(_message("/chrono stop roasting me pls", other_mint, _at(day, 10, 5)))
+    client = _client(_write_day("- talk"), _pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint"}]))
     await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
     lessons = LessonStore(database)
-    assert lessons.for_reply("222", "1280").person == [] and lessons.for_reply("333", "1280").person == []
+    assert lessons.for_reply("222", "1280").person == []
+    assert [x.lesson for x in lessons.for_reply("333", "1280").person] == ["dont roast Mint"]
 
 
 async def test_a_lesson_from_a_reply_that_started_before_forget_is_refused(database):
