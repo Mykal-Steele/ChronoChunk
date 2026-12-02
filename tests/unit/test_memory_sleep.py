@@ -28,9 +28,11 @@ def _at(day: date, hour: int, minute: int = 0) -> datetime:
 _ids = iter(range(1000, 100000))
 
 
-def _message(text, author=SLADE, when=None, guild=("1280", "cs-kmutt"), channel=("55", "general"), bot=False, message_id=None):
+def _message(text, author=SLADE, when=None, guild=("1280", "cs-kmutt"), channel=("55", "general"), bot=False, message_id=None,
+             reply_to=None):
     return SimpleNamespace(
         id=message_id or next(_ids), content=text, created_at=when or _at(TODAY, 12),
+        reference=SimpleNamespace(message_id=reply_to) if reply_to else None,
         author=SimpleNamespace(id=int(author.user_id), display_name=author.name, bot=bot),
         channel=SimpleNamespace(id=int(channel[0]), name=channel[1],
                                 guild=SimpleNamespace(id=int(guild[0]), name=guild[1]) if guild else None),
@@ -59,6 +61,13 @@ def test_every_server_message_is_kept_with_who_where_and_when(log):
     log.add(_message("ugh i got the flu", SLADE, _at(TODAY, 9, 30)))
     (row,) = log.messages_on("55", TODAY)
     assert (row["author_name"], row["content"], row["guild_name"], row["channel_name"]) == ("Slade", "ugh i got the flu", "cs-kmutt", "general")
+
+
+def test_what_a_message_replied_to_is_kept(log):
+    log.add(_message("stop that", MINT, message_id=77, reply_to=950))
+    log.add(_message("hi", MINT, message_id=78))
+    rows = {r["message_id"]: r["reply_to"] for r in log.db.query("SELECT message_id, reply_to FROM channel_messages")}
+    assert rows == {"77": "950", "78": ""}
 
 
 def test_a_dm_is_not_kept(log):

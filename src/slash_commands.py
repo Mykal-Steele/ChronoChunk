@@ -1,5 +1,6 @@
 import asyncio
 import io
+from types import SimpleNamespace
 import logging
 import discord
 from config.config import Config
@@ -14,6 +15,7 @@ from src.exceptions import RateLimitError
 from src.gemini_proxy import fetch_allowance
 from src.game_manager import GameManager
 from src.help_menu import TOPICS, build_help_embed, build_privacy_embed, build_topic_help
+from src.channel_log import ChannelLog
 from src.channel_settings import get_channel_settings
 from src.conversation import Conversation
 from src.message_context import gather_context, resolve_message_link
@@ -40,6 +42,22 @@ def allow_every_context(tree) -> None:
     """
     tree.allowed_contexts = app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True)
     tree.allowed_installs = app_commands.AppInstallationType(guild=True, user=True)
+
+
+def _log_chat_call(interaction, message: str, file) -> None:
+    """
+    Keep a /chat call in the channel log, as everyone in the channel saw it, so the night can
+    read it with the rest of the day and learn from it like a typed call. The interaction's id
+    stands in for a message id. A DM has no server, so it is not kept, like any DM.
+    """
+    text = f"/chat {message}" + (f" [attached: {file.filename}]" if file is not None else "")
+    call = SimpleNamespace(id=interaction.id, channel=interaction.channel, author=interaction.user,
+                           created_at=interaction.created_at, reference=None, content=text)
+    try:
+        ChannelLog().add(call, text=text)
+    except Exception as e:
+        # The answer matters more than the log
+        logger.warning(f"Could not keep a /chat call in the channel log: {e}")
 
 
 class SlashCommandManager:
@@ -312,6 +330,7 @@ class SlashCommandManager:
 
                 # Defer the response to give us time to process
                 await interaction.response.defer(thinking=True)
+                _log_chat_call(interaction, message, file)
                 # /chat is a call like any other, so the bot may join in afterwards
                 conversation = getattr(getattr(self.bot, "message_processor", None), "conversation", None)
                 session_start = None

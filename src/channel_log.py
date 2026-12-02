@@ -57,13 +57,16 @@ class ChannelLog:
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         author = message.author
+        replied = getattr(getattr(message, "reference", None), "message_id", None)
         with self.db.transaction() as connection:
             connection.execute(
                 "INSERT OR IGNORE INTO channel_messages (message_id, guild_id, guild_name, channel_id, channel_name, "
-                "author_id, author_name, content, created_at, day, is_bot) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "author_id, author_name, content, created_at, day, is_bot, reply_to) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (str(message.id), str(guild.id), getattr(guild, "name", "") or "", str(channel.id),
                  getattr(channel, "name", "") or "", str(author.id), getattr(author, "display_name", "") or str(author.id),
-                 content.strip(), when.astimezone(timezone.utc).isoformat(), _day_of(when).isoformat(), int(is_bot)))
+                 content.strip(), when.astimezone(timezone.utc).isoformat(), _day_of(when).isoformat(), int(is_bot),
+                 str(replied) if replied else ""))
         return True
 
     def edit(self, message_id, content: str) -> None:
@@ -126,11 +129,19 @@ class ChannelLog:
                     return None
             episode_id = connection.execute(
                 "INSERT OR REPLACE INTO episodes (guild_id, guild_name, channel_id, channel_name, day, summary, people, "
-                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "created_at, lessons_done) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 (place.guild_id, place.guild_name, place.channel_id, place.channel_name, day.isoformat(),
                  summary.strip(), json.dumps(sorted(set(people))), datetime.now(timezone.utc).isoformat())).lastrowid
         assert episode_id is not None
         return episode_id
+
+    def lessons_pending(self) -> list:
+        """The written-down days whose lessons the night has not finished, oldest first."""
+        return self.db.query("SELECT id, channel_id, day FROM episodes WHERE lessons_done = 0 ORDER BY day, id")
+
+    def mark_lessons_done(self, episode_id: int) -> None:
+        with self.db.transaction() as connection:
+            connection.execute("UPDATE episodes SET lessons_done = 1 WHERE id = ?", (int(episode_id),))
 
     def set_episode_embedding(self, episode_id: int, vector: Sequence[float], model: str) -> None:
         with self.db.transaction() as connection:

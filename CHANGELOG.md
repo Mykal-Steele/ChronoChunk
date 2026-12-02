@@ -12,6 +12,28 @@ Nothing was tagged before 2.7.0. The earlier versions were worked out afterwards
 
 The time in each heading is when that version went out, in Bangkok time. For the versions before 3.31.0 it was taken from the commit each version's tag points to, and a version tagged on an earlier commit than the one before it shows that one's time.
 
+## 3.36.1 (2026-12-02 15:08)
+
+### Fixed
+
+- The nightly job no longer makes up lessons on how the bot should act. All four lessons it had written came from the bot's own replies, with nobody asking. Two of them banned "lol", "bro" and "lmao" in UniCorp, so the bot answered there like a formal letter. Lessons now come from a separate small call that sees only what people said to the bot that day: a slash call, a reply to one of its messages, or a message with its name. It answers with the number of the message that asked, so every lesson belongs to one person's real message, and the bot's own lines are never offered. A lesson is credited to that person, where it used to say "feedback asked", and a day when nobody spoke to the bot costs no lesson call.
+- The night tells a lasting request from a passing one. "Go easy on me today", a joke, a one-off "just yes or no this time" or a complaint about one answer is not a lesson, and neither is how to treat someone else, even when said for them.
+- A lesson for the whole server needs the person to ask for everyone ("in here", "this server"), checked against their real words, and nobody else that day may disagree. Otherwise it is a lesson for that person only, so one person cannot change the bot for everyone.
+- People can take a lesson back. "U can roast me again" or "go back to normal" drops the lesson, after a second small check that they really mean it, since asking for the same thing again looked the same to the first call. A lesson about someone is only theirs to drop, a server lesson belongs to whoever asked for it, and anyone may drop one that nobody asked for.
+- Asking again for a lesson the bot has adds nothing, and "do not roast Mint" counts as the same lesson as "dont roast Mint".
+- A `/chat` call is kept in the channel log like a typed message, so the night can read it and learn from it. Before, only typed messages were kept, and a lasting request sent with `/chat` could never become a lesson.
+- When the lesson step of a night fails or the budget runs out, the next night does it again without writing the day's summary again. Before, the day counted as done and its lessons were lost.
+- A `/forget` while the night is picking lessons wins: nothing is saved from that person's messages.
+- The check for disagreement reads everything people said that day, so someone who answers the person asking, not the bot, still counts.
+- A lesson for one of two people who share a display name now goes to the one who asked. Before, the name could not tell them apart and the lesson was dropped.
+- On busy days the night's summary could come back empty, because the model's thinking counts against its token cap. The caps are higher now, and an answer cut off by the cap is logged instead of looking like an empty day.
+
+Tested on copies of real days with the real model: the four days that made up lessons made none in 12 runs, and 8 of 9 requests planted into the busiest day were learned. In a stress test of 29 made-up situations run 5 times each, 139 of 140 came out the way a person in the chat would expect. The one miss saved a lesson the bot already had, in other words.
+
+### For whoever runs the bot
+
+- The channel log keeps which message each message replied to (new column `reply_to`), and each written-down day whether its lessons were done (`episodes.lessons_done`). The database moves to the next schema version on start. Messages kept before it have no `reply_to`, and days from before count as done.
+
 ## 3.36.0 (2026-11-28 23:30)
 
 ### Added

@@ -41,7 +41,9 @@ class ReplyLessons:
 
 
 def _same(text: str) -> str:
-    return " ".join(text.lower().split())
+    """A lesson's words for spotting a copy: "Don't roast Mint!" and "do not roast mint" are one lesson."""
+    text = re.sub(r"\bdon'?t\b", "do not", text.lower().replace("’", "'"))
+    return " ".join(re.sub(r"[^\w\s]", " ", text).split())
 
 
 def _lesson(row) -> Lesson:

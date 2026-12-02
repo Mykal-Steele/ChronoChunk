@@ -63,6 +63,39 @@ def _interaction():
     return interaction
 
 
+async def test_a_chat_call_in_a_server_is_kept_in_the_channel_log(commands, database):
+    # So the night can learn "keep answers short from now on" sent with /chat, like a typed call
+    from datetime import datetime, timezone
+    registered, _, _, _ = commands
+    interaction = _interaction()
+    interaction.id = 777
+    interaction.created_at = datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc)
+    interaction.channel.name = "chat"
+    interaction.channel.guild = SimpleNamespace(id=1280, name="cs-kmutt")
+
+    await registered["chat"](interaction, "keep answers short from now on", None)
+
+    rows = database.query("SELECT author_id, author_name, content, is_bot FROM channel_messages WHERE message_id = '777'")
+    assert [tuple(r) for r in rows] == [("1", "Kruskal", "/chat keep answers short from now on", 0)]
+
+
+async def test_a_chat_call_that_hit_the_limit_is_not_kept(commands, database):
+    from src.exceptions import RateLimitError
+    registered, bot, _, _ = commands
+    bot.rate_limiter = MagicMock()
+    bot.rate_limiter.check_rate_limit.side_effect = RateLimitError(retry_after=60)
+    from datetime import datetime, timezone
+    interaction = _interaction()
+    interaction.id = 778
+    interaction.created_at = datetime(2026, 12, 1, 5, 0, tzinfo=timezone.utc)
+    interaction.channel.name = "chat"
+    interaction.channel.guild = SimpleNamespace(id=1280, name="cs-kmutt")
+
+    await registered["chat"](interaction, "keep answers short from now on", None)
+
+    assert database.query("SELECT 1 FROM channel_messages") == []
+
+
 async def test_chat_answers_through_the_followup(commands):
     registered, bot, ai_handler, user_data_manager = commands
     interaction = _interaction()
