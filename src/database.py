@@ -216,6 +216,8 @@ MIGRATIONS = [
     """
     -- The message a channel message answered, so the night can tell who was talking to the bot
     ALTER TABLE channel_messages ADD COLUMN reply_to TEXT NOT NULL DEFAULT '';
+    -- Whether the night finished the lessons of a written-down day. Days from before count as done
+    ALTER TABLE episodes ADD COLUMN lessons_done INTEGER NOT NULL DEFAULT 1;
     """,
 ]
 

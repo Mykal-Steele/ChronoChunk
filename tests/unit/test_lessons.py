@@ -2,12 +2,13 @@
 import json
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.channel_log import ChannelLog
 from src.lessons import LessonStore
-from src.memory_store import Place, Speaker
+from src.memory_store import MemoryStore, Place, Speaker
 from src.tools.base import Turn
 from tests.unit.test_memory_meaning import FakeEmbedder
 from tests.unit.test_memory_sleep import TODAY, _at, _client, _handler, _message, _reply
@@ -422,11 +423,11 @@ async def test_a_server_lesson_the_check_finds_someone_against_is_only_for_the_a
         return day
     store, client = await _night(database, _write_day("- talk"), _pick(
         [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "light roasts"}]),
-        _server_check([2]), day_maker=argue)
+        _server_check([7]), day_maker=argue)
     assert store.for_reply("760", "1280").server == []
     assert [x.lesson for x in store.for_reply("222", "1280").person] == ["light roasts"]
     check = client.chat.completions.create.call_args_list[2][1]["messages"][0]["content"]
-    assert "light roasts" in check and "[2] Slade: nah chrono keep roasting in here its funny" in check
+    assert "light roasts" in check and "[7] Slade: nah chrono keep roasting in here its funny" in check
 
 
 async def test_a_server_lesson_is_only_for_the_asker_when_the_check_gives_no_answer(database):
@@ -452,6 +453,79 @@ async def test_a_lesson_answer_cut_off_by_the_token_cap_is_logged(database, capl
     with caplog.at_level("WARNING"):
         await _night(database, _write_day("- talk"), cut)
     assert any("cut off" in r.message for r in caplog.records)
+
+
+async def test_the_server_check_sees_people_who_disagree_without_talking_to_the_bot(database):
+    def argue(log):
+        day = _asks_everyone(log)
+        log.add(_message("no keep roasting in here, its the best part", SLADE, _at(day, 12, 0), reply_to=1))
+        return day
+    store, client = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "light roasts"}]),
+        _server_check([7]), day_maker=argue)
+    check = client.chat.completions.create.call_args_list[2][1]["messages"][0]["content"]
+    assert "[7] Slade: no keep roasting in here, its the best part" in check
+    assert store.for_reply("760", "1280").server == []
+
+
+async def test_a_disagreement_number_outside_the_day_counts_for_nothing(database):
+    store, _ = await _night(database, _write_day("- talk"), _pick(
+        [{"message": 1, "scope": "server", "everyone_words": "in here", "lesson": "light roasts"}]),
+        _server_check([99]), day_maker=_asks_everyone)
+    assert [x.lesson for x in store.for_reply("760", "1280").server] == ["light roasts"]
+
+
+async def test_a_lesson_is_not_saved_when_they_ran_forget_during_the_lesson_call(database):
+    from src.sleep import summarize_day
+    log = ChannelLog(database)
+    day = _day_with_feedback(log)
+    replies = iter([_write_day("- talk"), _pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint"}])])
+
+    async def answer(**kwargs):
+        reply = next(replies)
+        if kwargs["tools"][0]["function"]["name"] == "pick_lessons":
+            # What /forget does, in its order (user_data_manager.forget_user)
+            MemoryStore(database).forget_user(MINT.user_id)
+            log.forget_user(MINT.user_id)
+            LessonStore(database).forget_user(MINT.user_id)
+        return reply
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=answer)
+    await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
+    assert LessonStore(database).for_reply("222", "1280").person == []
+
+
+async def test_lessons_that_failed_are_tried_again_without_a_new_summary(database):
+    from src.sleep import learn_pending, summarize_day
+    log = ChannelLog(database)
+    day = _day_with_feedback(log)
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=[_write_day("- talk"), RuntimeError("vertex 503")])
+    assert await summarize_day(log, client, "m", FakeEmbedder(), "55", day) is not None
+    assert LessonStore(database).for_reply("222", "1280").person == []
+
+    later = _client(_pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint"}]))
+    await learn_pending(log, later, "m", TODAY)
+    assert [x.lesson for x in LessonStore(database).for_reply("222", "1280").person] == ["dont roast Mint"]
+    assert later.chat.completions.create.call_args_list[0][1]["tools"][0]["function"]["name"] == "pick_lessons"
+
+    again = _client()
+    await learn_pending(log, again, "m", TODAY)
+    assert again.chat.completions.create.call_count == 0
+
+
+async def test_a_spent_budget_during_lessons_leaves_them_for_the_next_night(database):
+    from src.sleep import learn_pending, summarize_day
+    from src.usage_guard import BudgetExceededError
+    log = ChannelLog(database)
+    day = _day_with_feedback(log)
+    client = MagicMock()
+    client.chat.completions.create = AsyncMock(side_effect=[_write_day("- talk"), BudgetExceededError("daily", TODAY + timedelta(days=1))])
+    with pytest.raises(BudgetExceededError):
+        await summarize_day(log, client, "m", FakeEmbedder(), "55", day)
+    later = _client(_pick([{"message": 1, "scope": "me", "lesson": "dont roast Mint"}]))
+    await learn_pending(log, later, "m", TODAY)
+    assert [x.lesson for x in LessonStore(database).for_reply("222", "1280").person] == ["dont roast Mint"]
 
 
 def test_each_pick_says_whether_it_is_new_a_repeat_or_a_drop():

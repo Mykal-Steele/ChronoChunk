@@ -21,6 +21,10 @@ The time in each heading is when that version went out, in Bangkok time. For the
 - A lesson for the whole server needs the person to ask for everyone ("in here", "this server"), checked against their real words, and nobody else that day may disagree. Otherwise it is a lesson for that person only, so one person cannot change the bot for everyone.
 - People can take a lesson back. "U can roast me again" or "go back to normal" drops the lesson, after a second small check that they really mean it, since asking for the same thing again looked the same to the first call. A lesson about someone is only theirs to drop, a server lesson belongs to whoever asked for it, and anyone may drop one that nobody asked for.
 - Asking again for a lesson the bot has adds nothing, and "do not roast Mint" counts as the same lesson as "dont roast Mint".
+- A `/chat` call is kept in the channel log like a typed message, so the night can read it and learn from it. Before, only typed messages were kept, and a lasting request sent with `/chat` could never become a lesson.
+- When the lesson step of a night fails or the budget runs out, the next night does it again without writing the day's summary again. Before, the day counted as done and its lessons were lost.
+- A `/forget` while the night is picking lessons wins: nothing is saved from that person's messages.
+- The check for disagreement reads everything people said that day, so someone who answers the person asking, not the bot, still counts.
 - A lesson for one of two people who share a display name now goes to the one who asked. Before, the name could not tell them apart and the lesson was dropped.
 - On busy days the night's summary could come back empty, because the model's thinking counts against its token cap. The caps are higher now, and an answer cut off by the cap is logged instead of looking like an empty day.
 
@@ -28,7 +32,7 @@ Tested on copies of real days with the real model: the four days that made up le
 
 ### For whoever runs the bot
 
-- The channel log keeps which message each message replied to (new column `reply_to`). The database moves to the next schema version on start, and messages kept before it have none.
+- The channel log keeps which message each message replied to (new column `reply_to`), and each written-down day whether its lessons were done (`episodes.lessons_done`). The database moves to the next schema version on start. Messages kept before it have no `reply_to`, and days from before count as done.
 
 ## 3.36.0 (2026-11-28 23:30)
 

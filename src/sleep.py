@@ -140,10 +140,10 @@ CHECK_DROP_DEFINITION = {
                        "required": ["wants_it_gone"]},
     },
 }
-CHECK_SERVER_PROMPT = """Below, numbered, are messages people sent to the Discord bot ChronoChunk on {day}.
-{name} asked in message {number} for this to hold for everyone in the server: "{lesson}"
-Copy into everyone_words the words of message {number} that ask it for everyone (in here, this server, this channel, everyone), or leave it empty when that message does not ask for everyone.
-List in disagreed_by the numbers of the messages where someone else disagrees with it or asks for the opposite. An empty list when nobody does.
+CHECK_SERVER_PROMPT = """{name} asked the Discord bot ChronoChunk on {day}: "{request}"
+They want this to hold for everyone in the server: "{lesson}"
+Copy into everyone_words the words of their message that ask it for everyone (in here, this server, this channel, everyone), or leave it empty when it does not ask for everyone.
+Below, numbered, is what people said in the channel that day. List in disagreed_by the numbers of the messages where someone else disagrees with it or asks for the opposite, whoever they were talking to. An empty list when nobody does.
 
 {messages}"""
 CHECK_SERVER_DEFINITION = {
@@ -236,7 +236,7 @@ async def summarize_day(log: ChannelLog, client, model: str, embedder, channel_i
         logger.info(f"The day of {channel_id} on {day} changed while it was written down, trying again next night")
         return None
     # Lessons only once the day is known to be unchanged, so /forget during the call is not undone
-    await learn_lessons(log, client, model, every, place, day)
+    await _learn_day(log, client, model, episode_id, every, place, day)
     if embedder is not None:
         try:
             vector, _ = await embedder.embed(summary, "document")
@@ -247,6 +247,35 @@ async def summarize_day(log: ChannelLog, client, model: str, embedder, channel_i
             # Embedded on a later night
             logger.warning(f"Could not embed the summary of {channel_id} on {day}: {e}")
     return episode_id
+
+
+async def _learn_day(log: ChannelLog, client, model: str, episode_id: int, rows, place: Place, day: date) -> None:
+    """
+    The lesson step of one written-down day. It is marked done only when it finished, so a
+    failed call or a spent budget leaves it for the next night, without writing the day again.
+    """
+    try:
+        await learn_lessons(log, client, model, rows, place, day)
+    except BudgetExceededError:
+        raise
+    except Exception as e:
+        logger.warning(f"The lessons of {place.channel_id} on {day} failed, trying again next night: {e!r}")
+        return
+    log.mark_lessons_done(episode_id)
+
+
+async def learn_pending(log: ChannelLog, client, model: str, today: date) -> None:
+    """Finish the lesson step of every day written down before whose lessons did not get done."""
+    for row in log.lessons_pending():
+        day = date.fromisoformat(row["day"])
+        rows = log.messages_on(row["channel_id"], day)
+        if not rows:
+            # The day's messages are gone, pruned or forgotten, so there is nothing left to learn from
+            log.mark_lessons_done(row["id"])
+            continue
+        first = rows[0]
+        place = Place(first["guild_id"], first["guild_name"], first["channel_id"], first["channel_name"])
+        await _learn_day(log, client, model, row["id"], rows, place, day)
 
 
 def _tool_arguments(response, name: str) -> Optional[dict]:
@@ -322,21 +351,19 @@ async def _wants_it_gone(client, model: str, row, source, answered) -> bool:
     return bool(data) and data.get("wants_it_gone") is True
 
 
-async def _for_the_server(client, model: str, item: dict, lesson: str, number: int, asked: list,
-                          messages: str, day: date) -> bool:
+async def _for_the_server(client, model: str, item: dict, lesson: str, source, rows, day: date) -> bool:
     """
     Whether a lesson may be for the whole server. The message itself has to ask for everyone,
     in words copied out of it by the pick or by a second small call, and nobody else that day
-    may have spoken against it. One person cannot change the bot for everyone when others
-    disagree, so then it is only theirs.
+    may have spoken against it, to the bot or to anyone. One person cannot change the bot for
+    everyone when others disagree, so then it is only theirs.
     """
-    source = asked[number - 1]
-    if _someone_else(item.get("disagreed_by"), source, asked):
-        return False
-    prompt = CHECK_SERVER_PROMPT.format(day=_day_name(day), name=source["author_name"], number=number,
-                                        lesson=lesson, messages=messages)
+    people = [r for r in rows if not r["is_bot"]]
+    numbered = "\n".join(f"[{n}] {r['author_name']}: {r['content']}" for n, r in enumerate(people, 1))
+    prompt = CHECK_SERVER_PROMPT.format(day=_day_name(day), name=source["author_name"], request=source["content"],
+                                        lesson=lesson, messages=numbered[-MAX_DAY_CHARS:])
     data = await _ask(client, model, prompt, CHECK_SERVER_DEFINITION)
-    if data is None or not isinstance(data.get("disagreed_by"), list) or _someone_else(data["disagreed_by"], source, asked):
+    if data is None or not isinstance(data.get("disagreed_by"), list) or _someone_else(data["disagreed_by"], source, people):
         return False
     said = _plain(source["content"])
     copied = [_plain(w) for w in (item.get("everyone_words"), data.get("everyone_words")) if isinstance(w, str)]
@@ -364,6 +391,8 @@ def _may_drop(row, asker: Speaker) -> bool:
 
 async def learn_lessons(log: ChannelLog, client, model: str, rows, place: Place, day: date) -> int:
     """Pick the lessons people asked for that day and keep them. Returns how many were kept."""
+    # A /forget after this moment wins over a lesson picked from that person's message
+    started_at = datetime.now(timezone.utc)
     replied = [r["reply_to"] for r in rows if r["reply_to"] and not r["is_bot"]]
     marks = ",".join("?" * len(replied))
     bot_lines = {r["message_id"]: r for r in log.db.query(
@@ -420,11 +449,12 @@ async def learn_lessons(log: ChannelLog, client, model: str, rows, place: Place,
             continue
         scope = "person"
         if item.get("scope") == "server":
-            if await _for_the_server(client, model, item, lesson, number, asked, "\n".join(lines), day):
+            if not _someone_else(item.get("disagreed_by"), source, asked) and \
+                    await _for_the_server(client, model, item, lesson, source, rows, day):
                 scope = "server"
             else:
                 logger.info(f"Kept a lesson in {place.channel_id} for {asker.name} only, not the whole server: {lesson!r}")
-        if lessons.add(lesson, scope, asker, place):
+        if lessons.add(lesson, scope, asker, place, started_at=started_at):
             kept += 1
             logger.info(f"Learned a {scope} lesson in {place.channel_id} from {asker.name}: {lesson!r}")
     return kept
@@ -489,6 +519,7 @@ async def sleep_once(database: Database, client, model: str, embedder, today: da
         for channel_id, day in log.days_to_summarize(today):
             if await summarize_day(log, client, model, embedder, channel_id, day) is not None:
                 result["summaries"] += 1
+        await learn_pending(log, client, model, today)
         if embedder is not None:
             await embed_missing(store, embedder)
             for row in log.missing_episode_embeddings(embedder.model):
