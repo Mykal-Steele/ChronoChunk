@@ -47,7 +47,7 @@ def limit_lines() -> List[str]:
         f"Chat: {chat_count} messages {_window(chat_window)}. Files I make: {file_count} {_window(file_window)}, "
         f"{MAX_FILES_PER_REPLY} per reply",
         f"New PDFs I read in full: {pdf_count} {_window(pdf_window)}. Web lookups: {web_count} {_window(web_window)}. "
-        f"course searches: {course_count} {_window(course_window)}. `/usage` shows what u have left",
+        f"Course searches: {course_count} {_window(course_window)}. `/usage` shows what u have left",
         "Cant read yet: GIFs, videos, voice messages, Word, Excel and PowerPoint files",
     ]
 
