@@ -1,5 +1,7 @@
 import asyncio
 import io
+import re
+from datetime import datetime, timezone
 from types import SimpleNamespace
 import logging
 import discord
@@ -31,6 +33,42 @@ from src.uniloom.views import send_sign_in_link
 
 # Setup logging
 logger = logging.getLogger(__name__)
+
+# What Discord answers to anything sent for a command it has given up on. A command has to
+# be acknowledged within 3 seconds of being sent, and nothing can be sent for it afterwards.
+UNKNOWN_INTERACTION = 10062
+# How much of what someone typed is repeated when the answer goes out as a normal message
+QUESTION_CHARS = 200
+# What Discord reads as formatting, a link or a mention
+_MARKUP_CHARS = re.compile(r"([\\`*_~|<>\[\]])")
+
+
+def _dropped(error: BaseException) -> bool:
+    """True when Discord had stopped waiting for the command."""
+    return isinstance(error, discord.NotFound) and error.code == UNKNOWN_INTERACTION
+
+
+def _command_name(interaction) -> str:
+    return str(getattr(getattr(interaction, "command", None), "name", None) or "command")
+
+
+def _age(interaction) -> str:
+    """How long ago the command was sent, by Discord's clock and this machine's."""
+    sent_at = getattr(interaction, "created_at", None)
+    if not isinstance(sent_at, datetime):
+        return "an unknown time"
+    if sent_at.tzinfo is None:
+        sent_at = sent_at.replace(tzinfo=timezone.utc)
+    return f"{(datetime.now(timezone.utc) - sent_at).total_seconds():.1f}s"
+
+
+def _quoted(typed: str) -> str:
+    """What someone typed, cut down to fit one small line above a late answer."""
+    text = " ".join(typed.split())
+    if len(text) > QUESTION_CHARS:
+        text = text[:QUESTION_CHARS].rstrip() + "…"
+    # So a code fence, a link or a ping in it is shown as typed and cannot change the answer below
+    return _MARKUP_CHARS.sub(r"\\\1", text)
 
 
 def allow_every_context(tree) -> None:
@@ -104,9 +142,108 @@ class SlashCommandManager:
             return False
         return await self._music_allowed(interaction, "music_control")
 
+    async def _acknowledge(self, interaction: discord.Interaction, **options) -> bool:
+        """
+        Tell Discord the command arrived and an answer is coming. False when Discord had
+        already stopped waiting, which it does 3 seconds after the command was sent. The
+        answer then has to reach them as a normal message (_post_late).
+        """
+        try:
+            await interaction.response.defer(**options)
+            return True
+        except discord.NotFound as e:
+            if not _dropped(e):
+                raise
+        logger.warning(f"/{_command_name(interaction)} from {interaction.user.display_name} reached the bot "
+                       f"{_age(interaction)} after it was sent. Discord had dropped it, so the answer goes "
+                       "out as a normal message")
+        return False
+
+    async def _post_late(self, interaction: discord.Interaction, did: str, text: str, files=None) -> bool:
+        """
+        Get the answer to a command Discord gave up on to the person anyway. First as a
+        normal message in the channel. The command never showed there, so a small first line
+        says who did what, and it pings them, because what they are looking at is Discord's
+        error. Where the bot cannot post, such as a group DM it was only installed into, the
+        answer goes to their own DMs. False when neither worked.
+        """
+        name = _command_name(interaction)
+
+        def uploads() -> dict:
+            # An upload can only be sent once, so each try gets its own
+            if not files:
+                return {}
+            return {"files": [discord.File(io.BytesIO(f.data), filename=f.filename) for f in files]}
+
+        async def post(send, first_line: str, pings: discord.AllowedMentions) -> None:
+            chunks = MessageProcessor._split_text(f"{first_line}\n{text}")
+            await send(chunks[0], allowed_mentions=pings, **uploads())
+            for chunk in chunks[1:]:
+                await send(chunk, allowed_mentions=NO_PINGS)
+
+        in_channel = getattr(interaction.channel, "send", None)
+        if in_channel is not None:
+            try:
+                only_them = discord.AllowedMentions(everyone=False, roles=False, users=[interaction.user])
+                await post(in_channel, f"-# {interaction.user.mention} {did}", only_them)
+                return True
+            except discord.HTTPException as e:
+                logger.warning(f"Could not post the late answer to /{name} in channel {interaction.channel_id}, "
+                               f"trying their DMs: {e}")
+        try:
+            await post(interaction.user.send,
+                       f"-# i was too slow for Discord where u ran that, so the answer is here. u {did}", NO_PINGS)
+            return True
+        except discord.HTTPException as e:
+            logger.warning(f"Could not send the late answer to /{name} to {interaction.user.display_name} "
+                           f"by DM either, so it is lost: {e}")
+            return False
+
+    async def _answer(self, interaction: discord.Interaction, acknowledged: bool, did: str, text: str,
+                      files=None, custom_emoji: bool = True, listing: bool = False) -> Optional[str]:
+        """
+        Send an AI answer the way the command can still take it: as its own response when
+        Discord is waiting for one, as a normal message when it gave up. Returns the text as the
+        chat history should keep it, or None when nobody could be shown the answer.
+        """
+        if acknowledged:
+            return await self._send_followup(interaction, text, files, custom_emoji=custom_emoji, listing=listing)
+        # A normal message, so only the emoji a normal message may use here
+        emoji = usable_emoji(interaction.channel, self.bot.guilds) if interaction.channel is not None else NO_EMOJI
+        shown = render(text, emoji, custom_allowed=custom_emoji, listing=listing)
+        return shown.plain if await self._post_late(interaction, did, shown.text, files) else None
+
+    async def _say_it_failed(self, interaction: discord.Interaction, text: str, private: bool = False) -> None:
+        """Tell the person their command failed, if Discord still takes an answer for it. Never raises."""
+        try:
+            if interaction.response.is_done():
+                if private:
+                    await interaction.followup.send(text, ephemeral=True)
+                else:
+                    await interaction.followup.send(text)
+            else:
+                await interaction.response.send_message(text, ephemeral=True)
+        except discord.HTTPException as e:
+            logger.warning(f"Could not tell {interaction.user.display_name} that "
+                           f"/{_command_name(interaction)} failed: {e}")
+
+    async def on_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        """Every error a command did not handle itself ends up here (the tree's on_error)."""
+        cause = getattr(error, "original", error)
+        if _dropped(cause):
+            # Nothing can be sent for this command any more. The age says whether the bot was slow.
+            logger.warning(f"/{_command_name(interaction)} from {interaction.user.display_name} got no answer: "
+                           f"Discord had dropped it by the time the bot answered, {_age(interaction)} after it was sent")
+            return
+        logger.error(f"/{_command_name(interaction)} failed: {cause!r}", exc_info=cause)
+        await self._say_it_failed(interaction, "something broke on my end, try again?", private=True)
+
     async def register_commands(self):
         """Register all slash commands with Discord"""
         try:
+            # discord.py only logs an unhandled command error unless the tree is given a handler
+            self.bot.tree.error(self.on_command_error)
+
             # Every command, this one and all later ones, works in servers, the bot's DM
             # and group DMs, and can be installed to a person's account as well as a server
             allow_every_context(self.bot.tree)
@@ -316,7 +453,9 @@ class SlashCommandManager:
             watch = Stopwatch(getattr(interaction, "created_at", None))
             # Held while this answer is written, so answers in one channel come out in order
             held_lock = None
-            
+            # None until Discord has been told the command arrived. False when it had given up.
+            acknowledged: Optional[bool] = None
+
             try:
                 if rate_limiter:
                     try:
@@ -328,8 +467,8 @@ class SlashCommandManager:
                         )
                         return
 
-                # Defer the response to give us time to process
-                await interaction.response.defer(thinking=True)
+                # The answer takes longer than Discord waits, so say one is coming
+                acknowledged = await self._acknowledge(interaction, thinking=True)
                 _log_chat_call(interaction, message, file)
                 # /chat is a call like any other, so the bot may join in afterwards
                 conversation = getattr(getattr(self.bot, "message_processor", None), "conversation", None)
@@ -419,8 +558,11 @@ class SlashCommandManager:
                 # The answer goes out first. Saving the conversation also extracts facts,
                 # which is another model call they should not have to wait for.
                 with watch.step("send"):
-                    await self._send_followup(interaction, ai_response, reply.files, custom_emoji=custom_emoji,
-                                              listing=listing)
+                    kept = await self._answer(interaction, acknowledged, f"asked: {_quoted(original_message)}",
+                                              ai_response, reply.files, custom_emoji=custom_emoji, listing=listing)
+                if kept is None:
+                    # Nobody saw the answer, so it is not part of the conversation
+                    return
                 logger.info(f"Answered {username} in {watch.summary()}")
                 # The answer is out, so the next one in this channel may start
                 if held_lock is not None:
@@ -435,7 +577,11 @@ class SlashCommandManager:
 
             except Exception as e:
                 logger.error(f"Error handling chat command: {e}")
-                await interaction.followup.send("something went wrong on my end, try again?")
+                if acknowledged is False:
+                    await self._post_late(interaction, f"asked: {_quoted(message)}",
+                                          "something went wrong on my end, try again?")
+                else:
+                    await self._say_it_failed(interaction, "something went wrong on my end, try again?")
             finally:
                 if held_lock is not None:
                     held_lock.release()
@@ -449,16 +595,20 @@ class SlashCommandManager:
         )
         async def tldr(interaction: discord.Interaction, count: Optional[int] = 50, prompt: Optional[str] = None):
             usage_context.set_user(interaction.user.id)
+            acknowledged: Optional[bool] = None
             try:
-                await interaction.response.defer(thinking=True)
+                acknowledged = await self._acknowledge(interaction, thinking=True)
                 reply = await self.bot.command_handler.summarize_channel(
                     interaction.channel, interaction.user.display_name, str(interaction.user.id), count or 50,
                     prompt=(prompt or "").strip()
                 )
-                await self._send_followup(interaction, reply.text, reply.files, custom_emoji=False)
+                await self._answer(interaction, acknowledged, "ran /tldr", reply.text, reply.files, custom_emoji=False)
             except Exception as e:
                 logger.error(f"Error handling tldr command: {e}")
-                await interaction.followup.send("couldnt sum that up, try again?")
+                if acknowledged is False:
+                    await self._post_late(interaction, "ran /tldr", "couldnt sum that up, try again?")
+                else:
+                    await self._say_it_failed(interaction, "couldnt sum that up, try again?")
 
     async def _register_recent_posts_command(self):
         """Register the switch for reading just-posted images and files in a channel"""
@@ -612,13 +762,18 @@ class SlashCommandManager:
         async def usage(interaction: discord.Interaction):
             summary = self.bot.command_handler.usage_summary
             user_id = str(interaction.user.id)
-            if Config.UNILOOM_GEMINI_PROXY_URL and Config.UNILOOM_GEMINI_PROXY_KEY:
-                # What is left of the allowance Uniloom replies are paid from
-                text = summary(user_id, await fetch_allowance(
-                    Config.UNILOOM_GEMINI_PROXY_URL, Config.UNILOOM_GEMINI_PROXY_KEY))
+            if not (Config.UNILOOM_GEMINI_PROXY_URL and Config.UNILOOM_GEMINI_PROXY_KEY):
+                await interaction.response.send_message(summary(user_id))
+                return
+            # Asking the proxy can take most of the 3 seconds Discord waits, so Discord hears first
+            acknowledged = await self._acknowledge(interaction)
+            # What is left of the allowance Uniloom replies are paid from
+            text = summary(user_id, await fetch_allowance(
+                Config.UNILOOM_GEMINI_PROXY_URL, Config.UNILOOM_GEMINI_PROXY_KEY))
+            if acknowledged:
+                await interaction.followup.send(text)
             else:
-                text = summary(user_id)
-            await interaction.response.send_message(text)
+                await self._post_late(interaction, "ran /usage", text)
     
     async def _register_model_command(self):
         """Register the model command"""
