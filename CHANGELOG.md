@@ -12,6 +12,15 @@ Nothing was tagged before 2.7.0. The earlier versions were worked out afterwards
 
 The time in each heading is when that version went out, in Bangkok time. For the versions before 3.31.0 it was taken from the commit each version's tag points to, and a version tagged on an earlier commit than the one before it shows that one's time.
 
+## 3.36.2 (2026-12-29 23:51)
+
+### Fixed
+
+- The first slash command after a quiet stretch often failed with Discord's "the application did not respond", and the first typed message took 20 to 40 seconds. The VM had moved the idle bot to its swap file, and the bot was read back from disk one page at a time: about 1,250 disk reads before `/usage` could answer on 2026-12-29, and 6,250 before a chat reply. The swap setting from 3.30.1 made this rarer but did not stop it. The bot now locks its own memory in RAM, so it cannot be swapped out. This needs the new `ulimits` lines of `deployment/docker-compose.yml` on the server.
+- A `/chat`, `/tldr` or `/usage` that still reaches the bot after Discord has stopped waiting is answered anyway. The answer is posted in the channel with a small line that says who asked what, and where the bot cannot post it goes to that person's DMs. Before, the answer was thrown away and they had to type it again.
+- `/usage` tells Discord an answer is coming before it asks how much of the Uniloom allowance is left. Before, that request could take most of the 3 seconds Discord waits.
+- A slash command that fails tells the person who ran it, in a message only they see. The bot's code for this was never connected, so a failed command only wrote to the log.
+
 ## 3.36.1 (2026-12-02 15:08)
 
 ### Fixed
