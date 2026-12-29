@@ -243,6 +243,7 @@ class SlashCommandManager:
         try:
             # discord.py only logs an unhandled command error unless the tree is given a handler
             self.bot.tree.error(self.on_command_error)
+            # TODO(techdebt): only /chat, /tldr and /usage answer after Discord stopped waiting
 
             # Every command, this one and all later ones, works in servers, the bot's DM
             # and group DMs, and can be installed to a person's account as well as a server
