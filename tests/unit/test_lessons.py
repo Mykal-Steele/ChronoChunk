@@ -128,11 +128,13 @@ async def test_a_reply_follows_what_that_person_asked_for(database, mock_openai_
 
 
 async def test_another_persons_lesson_is_not_used(database, mock_openai_client):
-    LessonStore(database).add("dont roast Mint", "person", MINT, KMUTT)
+    # Words that are nowhere else in the prompt. The bot's own list of recent updates is in it,
+    # and the 3.36.1 changelog entry quotes "dont roast Mint", which this test used before.
+    LessonStore(database).add("only answer Mint in haiku", "person", MINT, KMUTT)
     mock_openai_client.chat.completions.create.side_effect = [_reply("ok")]
     handler = _handler(mock_openai_client, FakeEmbedder())
     await handler.generate_reply("/rate my outfit", "", "Slade", "760", allow_files=True, place=KMUTT)
-    assert "dont roast Mint" not in _sent(mock_openai_client)
+    assert "only answer Mint in haiku" not in _sent(mock_openai_client)
 
 
 async def test_a_new_lesson_is_not_answered_from_an_old_cached_reply(database, mock_openai_client):
