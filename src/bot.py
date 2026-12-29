@@ -29,6 +29,7 @@ from src.user_data_manager import UserDataManager
 from src.ai_provider import load_settings
 from src.ai_response_handler import AIResponseHandler
 from src.reply_log import ReplyLog
+from src.memory_lock import lock_memory
 from src.message_handler import MessageHandler
 from src.slash_commands import SlashCommandManager
 from src.version import __version__
@@ -372,6 +373,8 @@ def main() -> None:
     try:
         if not DISCORD_TOKEN:
             raise ValueError("DISCORD_TOKEN is not set")
+        # Before anything is loaded for good, so all of it stays in RAM
+        lock_memory()
         bot = _running_bot = ChronoChunk()
         bot.run(DISCORD_TOKEN, log_handler=None)  # logging is already set up in run.py
     except Exception as e:

@@ -45,6 +45,11 @@ services:
     mem_limit: 640m
     memswap_limit: 1536m
     pids_limit: 256
+    # The bot locks its own memory in RAM (src/memory_lock.py), so the first message after a
+    # quiet stretch does not wait for it to be read back from the swap file. Docker allows
+    # 8 MB of locked memory by default, and the lock is skipped unless there is no limit.
+    ulimits:
+      memlock: -1
     volumes:
       - ./data/user_data:/app/user_data
       - ./data/logs:/app/logs

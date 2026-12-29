@@ -67,7 +67,7 @@ The live bot runs on one small Google Cloud VM, inside Google's free tier. It ra
 | What | Value |
 | --- | --- |
 | Host | Google Cloud VM `chronochunk`, type `e2-micro` (1 GiB of RAM), zone `us-central1-a`, Ubuntu 24.04, project `adorio`. Runs as the service account `chronochunk-bot`, which may only call Vertex AI |
-| Swap | 2 GiB, because image builds need more than 1 GiB. `vm.swappiness` is 10 (in `/etc/sysctl.d/90-chronochunk.conf`), so the idle bot stays in RAM: at the default of 60 it was swapped out and slash commands timed out |
+| Swap | 2 GiB, because image builds need more than 1 GiB. The bot locks its own memory in RAM (`src/memory_lock.py`, allowed by `ulimits: memlock: -1` in the compose file), so the kernel cannot move it to the swap file while it sits idle. Before that, the first command after a quiet stretch waited while the bot was read back from disk, and slash commands timed out. `vm.swappiness` is 10 (in `/etc/sysctl.d/90-chronochunk.conf`), which made that rarer but did not stop it |
 | Runs in | Docker Compose, from `deployment/docker-compose.yml`. One container named `chronochunk`. |
 | Container limits | 640 MB of memory, 256 processes, user 1000, no Linux capabilities. It restarts by itself unless stopped. |
 | Health check | `http://localhost:8080/health` once a minute. `/status` on the same port gives the version and uptime as JSON. |
@@ -183,6 +183,12 @@ How to restore is in `docs/memory-plan.md`.
 
 ```bash
 ssh oakar@146.148.72.172 /opt/chronochunk/update.sh
+```
+
+After a restart the log has to say `Memory locked in RAM`. If it says `Memory not locked`, the line gives the reason, and the usual one is a `docker-compose.yml` on the server without the `ulimits` lines. To check a running bot, `VmLck` should be close to `VmRSS` and `VmSwap` should be 0:
+
+```bash
+ssh oakar@146.148.72.172 'sudo grep -E "VmRSS|VmLck|VmSwap" /proc/$(sudo docker inspect -f "{{.State.Pid}}" chronochunk)/status'
 ```
 
 4. Check it came back: `docker logs --tail 50 chronochunk`, or `/setup` in Discord, which shows the new version and a fresh uptime.
