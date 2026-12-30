@@ -762,14 +762,15 @@ class SlashCommandManager:
         async def usage(interaction: discord.Interaction):
             summary = self.bot.command_handler.usage_summary
             user_id = str(interaction.user.id)
-            if not (Config.UNILOOM_GEMINI_PROXY_URL and Config.UNILOOM_GEMINI_PROXY_KEY):
-                await interaction.response.send_message(summary(user_id))
-                return
-            # Asking the proxy can take most of the 3 seconds Discord waits, so Discord hears first
+            # Discord hears first in both setups, since a late answer needs the same path either way
             acknowledged = await self._acknowledge(interaction)
-            # What is left of the allowance Uniloom replies are paid from
-            text = summary(user_id, await fetch_allowance(
-                Config.UNILOOM_GEMINI_PROXY_URL, Config.UNILOOM_GEMINI_PROXY_KEY))
+            if Config.UNILOOM_GEMINI_PROXY_URL and Config.UNILOOM_GEMINI_PROXY_KEY:
+                # What is left of the allowance Uniloom replies are paid from. The proxy can take
+                # most of the 3 seconds Discord waits, which is why Discord was told first.
+                text = summary(user_id, await fetch_allowance(
+                    Config.UNILOOM_GEMINI_PROXY_URL, Config.UNILOOM_GEMINI_PROXY_KEY))
+            else:
+                text = summary(user_id)
             if acknowledged:
                 await interaction.followup.send(text)
             else:

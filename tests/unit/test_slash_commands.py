@@ -191,11 +191,12 @@ async def test_usage_shows_the_budget_line(commands):
 
     await registered["usage"](interaction)
 
-    assert "ai budget" in interaction.response.send_message.call_args[0][0]
+    assert "ai budget" in interaction.followup.send.call_args[0][0]
+    interaction.response.send_message.assert_not_called()
     # their own numbers, asked for by their id, and shown to everyone in the channel (2026-11-27)
     bot = commands[1]
     bot.command_handler.usage_summary.assert_called_once_with(str(interaction.user.id))
-    assert not interaction.response.send_message.call_args[1].get("ephemeral", False)
+    assert not interaction.followup.send.call_args[1].get("ephemeral", False)
 
 
 # ── /help ─────────────────────────────────────────────────────────────────────
@@ -636,6 +637,41 @@ async def test_usage_posts_in_the_channel_when_discord_gave_up_on_the_command(co
 
     text = interaction.channel.send.call_args[0][0]
     assert text.startswith("-# <@1> ran /usage\n") and "ai budget" in text
+
+
+# Without the proxy there is nothing to wait for, but the answer still has to get past Discord's 3 seconds
+@pytest.mark.parametrize("url, key", [("", ""), ("https://proxy.example.test", "")])
+async def test_usage_without_the_proxy_still_answers_when_discord_gave_up(commands, monkeypatch, url, key):
+    from config.config import Config
+    registered, _, _, _ = commands
+    monkeypatch.setattr(Config, "UNILOOM_GEMINI_PROXY_URL", url)
+    monkeypatch.setattr(Config, "UNILOOM_GEMINI_PROXY_KEY", key)
+    lookup = AsyncMock()
+    monkeypatch.setattr("src.slash_commands.fetch_allowance", lookup)
+    interaction = _late_interaction()
+
+    await registered["usage"](interaction)
+
+    text = interaction.channel.send.call_args[0][0]
+    assert text.startswith("-# <@1> ran /usage\n") and "ai budget" in text
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("url, key", [("", ""), ("https://proxy.example.test", "")])
+async def test_usage_without_the_proxy_is_acknowledged_before_it_answers(commands, monkeypatch, url, key):
+    from config.config import Config
+    registered, _, _, _ = commands
+    monkeypatch.setattr(Config, "UNILOOM_GEMINI_PROXY_URL", url)
+    monkeypatch.setattr(Config, "UNILOOM_GEMINI_PROXY_KEY", key)
+    order = []
+    interaction = _interaction()
+    interaction.response.defer = AsyncMock(side_effect=lambda **kwargs: order.append("acknowledge"))
+    interaction.followup.send = AsyncMock(side_effect=lambda *args, **kwargs: order.append("answer"))
+
+    await registered["usage"](interaction)
+
+    assert order == ["acknowledge", "answer"]
+    interaction.response.send_message.assert_not_called()
 
 
 # ── errors no command caught ──────────────────────────────────────────────────
