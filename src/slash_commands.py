@@ -543,7 +543,15 @@ class SlashCommandManager:
                     is_bot=False
                 )
                 
-                # Update channel history with bot response
+                # The answer goes out first. Saving the conversation also extracts facts,
+                # which is another model call they should not have to wait for.
+                with watch.step("send"):
+                    kept = await self._answer(interaction, acknowledged, f"asked: {_quoted(original_message)}",
+                                              ai_response, reply.files, custom_emoji=custom_emoji, listing=listing)
+                if kept is None:
+                    # Nobody saw the answer, so it is not part of the conversation
+                    return
+                # Update channel history with bot response, now that somebody has seen it
                 if not reply.ok:
                     self.message_handler.not_answers.append(ai_response)
                 self.message_handler.update_channel_history(
@@ -555,15 +563,6 @@ class SlashCommandManager:
                     reply_to=username,
                     reply_to_id=user_id
                 )
-
-                # The answer goes out first. Saving the conversation also extracts facts,
-                # which is another model call they should not have to wait for.
-                with watch.step("send"):
-                    kept = await self._answer(interaction, acknowledged, f"asked: {_quoted(original_message)}",
-                                              ai_response, reply.files, custom_emoji=custom_emoji, listing=listing)
-                if kept is None:
-                    # Nobody saw the answer, so it is not part of the conversation
-                    return
                 logger.info(f"Answered {username} in {watch.summary()}")
                 # The answer is out, so the next one in this channel may start
                 if held_lock is not None:

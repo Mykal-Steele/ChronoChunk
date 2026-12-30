@@ -48,6 +48,7 @@ async def commands(mock_bot_user):
     await manager._register_help_command()
     await manager._register_recent_posts_command()
     await manager._register_note_command()
+    bot.slash_manager = manager  # so a test can read the channel history it wrote
     return registered, bot, ai_handler, user_data_manager
 
 
@@ -335,6 +336,29 @@ async def test_chat_answer_survives_a_failed_save(commands):
     user_data_manager.add_conversation = AsyncMock(side_effect=OSError("disk full"))
     await registered["chat"](interaction, "yo")
     assert interaction.followup.send.await_count == 1
+
+
+async def test_a_chat_answer_nobody_saw_is_not_kept_in_the_channel_history(commands):
+    # Channel and DM both refused, so the reply reached nobody and the bot never said it
+    registered, bot, _, _ = commands
+    interaction = _late_interaction()
+    interaction.channel.send = AsyncMock(side_effect=_no_access())
+    interaction.user.send = AsyncMock(side_effect=discord.Forbidden(
+        MagicMock(status=403, reason="Forbidden"), {"code": 50007, "message": "Cannot send messages to this user"}))
+
+    await registered["chat"](interaction, "hello", None)
+
+    history = [msg for msgs in bot.slash_manager.message_handler.last_channel_messages.values() for msg in msgs]
+    assert [msg["is_bot"] for msg in history] == [False]
+
+
+async def test_a_chat_answer_that_was_shown_is_kept_in_the_channel_history(commands):
+    registered, bot, _, _ = commands
+
+    await registered["chat"](_interaction(), "hello", None)
+
+    history = [msg for msgs in bot.slash_manager.message_handler.last_channel_messages.values() for msg in msgs]
+    assert [msg["content"] for msg in history if msg["is_bot"]] == ["yo what's good"]
 
 
 
