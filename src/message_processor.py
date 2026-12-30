@@ -311,6 +311,7 @@ class MessageProcessor:
                 lock.release()
 
         try:
+            # TODO(techdebt): the typing indicator starts only after the history fetch
             with watch.step("history"):
                 recent = await self.sync_channel_history(message.channel)
                 conversation_history = self.message_handler.build_conversation_context(

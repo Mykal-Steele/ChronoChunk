@@ -1,7 +1,6 @@
 import asyncio
 import discord
 from discord.ext import commands
-from discord import app_commands
 import logging
 import os
 import sys
@@ -29,6 +28,7 @@ from src.user_data_manager import UserDataManager
 from src.ai_provider import load_settings
 from src.ai_response_handler import AIResponseHandler
 from src.reply_log import ReplyLog
+from src.memory_lock import lock_memory
 from src.message_handler import MessageHandler
 from src.slash_commands import SlashCommandManager
 from src.version import __version__
@@ -241,17 +241,6 @@ class ChronoChunk(commands.Bot):
             logger.error("Full traceback:")
             logger.error(traceback.format_exc())
 
-    async def on_app_command_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
-        """Handle errors from slash commands"""
-        logger.error(f"Slash command error: {error}")
-        try:
-            await interaction.response.send_message("something broke on my end, try again?", ephemeral=True)
-        except Exception:
-            try:
-                await interaction.followup.send("something broke on my end, try again?", ephemeral=True)
-            except Exception as e:
-                logger.error(f"Could not send slash command error response: {e}")
-    
     async def on_ready(self):
         """Called when the bot is ready to receive events"""
         try:
@@ -372,6 +361,8 @@ def main() -> None:
     try:
         if not DISCORD_TOKEN:
             raise ValueError("DISCORD_TOKEN is not set")
+        # Before anything is loaded for good, so all of it stays in RAM
+        lock_memory()
         bot = _running_bot = ChronoChunk()
         bot.run(DISCORD_TOKEN, log_handler=None)  # logging is already set up in run.py
     except Exception as e:
